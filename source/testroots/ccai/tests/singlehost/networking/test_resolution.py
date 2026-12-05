@@ -165,16 +165,22 @@ def test_invalid_hex_components_return_false() -> None:
     return
 
 
-def test_double_wildcard_raises_value_error() -> None:
+def test_double_wildcard_returns_false() -> None:
     """
-        Multiple ``::`` sequences must raise from the underlying expand call.
+        MYT-759 (D29): multiple ``::`` sequences are not an IPv6 address; the
+        predicate returns ``False`` instead of raising ``ValueError``.
     """
-    raised = False
-    try:
-        resolution.is_ipv6_address("fe80::1::2")
-    except ValueError:
-        raised = True
-    assert raised
+    assert not resolution.is_ipv6_address("fe80::1::2")
+    return
+
+
+def test_two_wildcards_return_false_without_raising() -> None:
+    """
+        MYT-759 (D29) regression: text with two ``::`` wildcards, with or
+        without a ``%zone`` suffix, yields ``False`` and never raises.
+    """
+    for candidate in ("1::2::3", "::1::", "fe80::1::2%eth0"):
+        assert not resolution.is_ipv6_address(candidate), candidate
     return
 
 

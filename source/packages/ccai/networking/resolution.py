@@ -337,22 +337,17 @@ def is_ipv6_address(candidate: str) -> bool:
     """
         Checks to see if ``candidate`` is an IPv6 address.  The unspecified address
         ``::``, IPv4-mapped addresses (``::ffff:1.2.3.4``) and scoped addresses
-        (``fe80::1%eth0``) are IPv6 addresses.
+        (``fe80::1%eth0``) are IPv6 addresses.  Text with more than one ``::`` wildcard
+        is not an IPv6 address.
 
         :param candidate: A string that is to be checked to see if it is a valid IPv6 address.
 
         :returns: A boolean indicating if an IP address is an IPv6 address
-
-        :raises ValueError: If ``candidate`` contains more than one ``::`` wildcard (raised
-                            by :func:`expand_ipv6_addr`).
     """
     is_ipv6 = False
 
     # Strip an optional '%zone' scope suffix before parsing.
     address_text = candidate.split("%", 1)[0]
-
-    # Kept for its documented ValueError on more than one '::' wildcard.
-    expand_ipv6_addr(address_text)
 
     try:
         ipaddress.IPv6Address(address_text)

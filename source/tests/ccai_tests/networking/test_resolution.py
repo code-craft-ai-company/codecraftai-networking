@@ -143,12 +143,22 @@ class IsIpv6AddressTests(unittest.TestCase):
         self.assertFalse(resolution.is_ipv6_address("gggg::1"))
         return
 
-    def test_double_wildcard_raises_value_error(self) -> None:
+    def test_double_wildcard_returns_false(self) -> None:
         """
-            Multiple ``::`` sequences must raise from the underlying expand call.
+            MYT-759 (D29): multiple ``::`` sequences are not an IPv6 address; the
+            predicate returns ``False`` instead of raising ``ValueError``.
         """
-        with self.assertRaises(ValueError):
-            resolution.is_ipv6_address("fe80::1::2")
+        self.assertFalse(resolution.is_ipv6_address("fe80::1::2"))
+        return
+
+    def test_two_wildcards_return_false_without_raising(self) -> None:
+        """
+            MYT-759 (D29) regression: text with two ``::`` wildcards, with or
+            without a ``%zone`` suffix, yields ``False`` and never raises.
+        """
+        for candidate in ("1::2::3", "::1::", "fe80::1::2%eth0"):
+            with self.subTest(candidate=candidate):
+                self.assertFalse(resolution.is_ipv6_address(candidate))
         return
 
     def test_unspecified_address_returns_true(self) -> None:
