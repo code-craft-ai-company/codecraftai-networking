@@ -22,14 +22,26 @@ from ccai.networking.interfaces import get_ipv4_address
 from ccai.networking.interfaces import get_ipv6_address
 
 
-def create_multicast_listener_socket(multicast_addr: str, port: int, *, bind_addr: str='0.0.0.0', family: socket.AddressFamily = socket.AF_INET,
+# The default bind address of a multicast listener per address family when the caller does not pass
+# 'bind_addr'.  IPv4 keeps its historical wildcard default.  IPv6 defaults to the loopback address so a
+# listener is not exposed on every interface unless the caller asks for it explicitly (pass
+# ``bind_addr="::"`` to opt out and listen on all interfaces).
+DEFAULT_LISTENER_BIND_ADDRESS = {
+    socket.AF_INET: "0.0.0.0",
+    socket.AF_INET6: "::1",
+}
+
+
+def create_multicast_listener_socket(multicast_addr: str, port: int, *, bind_addr: Optional[str] = None, family: socket.AddressFamily = socket.AF_INET,
     ttl: Optional[int] = None, loop: Optional[int] = None, timeout: Optional[float] = None, apple_p2p: bool = False) -> socket.socket:
     """
         Create a socket for listening for multicast packets sent to the specified group on the specified interface
         and with the specified settings.
 
         :param multicast_addr: The multicast group address the socket will be used to communicate with.
-        :param bind_addr: The address to bind the multicast socket to. The default is all addresses.
+        :param bind_addr: The address to bind the multicast socket to.  When omitted, an IPv4 socket binds
+                          ``0.0.0.0`` (all addresses) and an IPv6 socket binds the loopback address ``::1``;
+                          pass ``"::"`` explicitly to listen on all IPv6 addresses.
         :param port: The port to bind the socket with.
         :param family: The internet address family for the socket, either ``socket.AF_INET`` or ``socket.AF_INET6``
         :param ttl: The time to live that will be attached to the packets sent by this socket.
@@ -54,6 +66,37 @@ def create_multicast_listener_socket(multicast_addr: str, port: int, *, bind_add
         sock = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
     else:
         raise RuntimeError("Socket family not supported. family=%r" % family) from None
+
+    if bind_addr is None:
+        bind_addr = DEFAULT_LISTENER_BIND_ADDRESS[family]
+
+    # Close the socket if any of the setup below fails so it is not leaked.
+    setup_complete = False
+    try:
+        _configure_multicast_listener_socket(sock, multicast_addr, port, bind_addr=bind_addr, family=family,
+                                             ttl=ttl, loop=loop, timeout=timeout, apple_p2p=apple_p2p)
+        setup_complete = True
+    finally:
+        if not setup_complete:
+            sock.close()
+
+    return sock
+
+def _configure_multicast_listener_socket(sock: socket.socket, multicast_addr: str, port: int, *, bind_addr: str,
+    family: socket.AddressFamily, ttl: Optional[int], loop: Optional[int], timeout: Optional[float], apple_p2p: bool):
+    """
+        Applies the socket options, group membership and bind of :func:`create_multicast_listener_socket`.
+
+        :param sock: The socket to configure.
+        :param multicast_addr: The multicast group address to join.
+        :param port: The port to bind the socket with.
+        :param bind_addr: The address to bind the socket to.
+        :param family: The internet address family of the socket.
+        :param ttl: The multicast time to live, or None to leave the system default.
+        :param loop: The multicast loopback setting, or None to leave the system default.
+        :param timeout: The socket timeout, or None to leave the socket blocking.
+        :param apple_p2p: Indicates if the socket option for Apple Peer-2-Peer should be set.
+    """
 
     # We need to set SO_REUSEADDR to allow the re-use of addresses by multiple processes.  This allows
     # more than one application to listen on multi-cast port addresses that are designated for specific
@@ -104,7 +147,7 @@ def create_multicast_listener_socket(multicast_addr: str, port: int, *, bind_add
 
     sock.bind((bind_addr, port))
 
-    return sock
+    return
 
 def create_multicast_listener_socket_for_iface(ifname: str, multicast_addr: str, port: int, family: socket.AddressFamily = socket.AF_INET,
     ttl: Optional[int] = None, loop: Optional[int] = None, timeout: Optional[float] = None, apple_p2p: bool = False) -> socket.socket:
@@ -142,6 +185,36 @@ def create_multicast_listener_socket_for_iface(ifname: str, multicast_addr: str,
     else:
         raise RuntimeError("Socket family not supported. family=%r" % family) from None
 
+    # Close the socket if any of the setup below fails so it is not leaked.
+    setup_complete = False
+    try:
+        _configure_multicast_listener_socket_for_iface(sock, ifname, multicast_addr, bind_addr=bind_addr,
+                                                       family=family, ttl=ttl, loop=loop, timeout=timeout,
+                                                       apple_p2p=apple_p2p)
+        setup_complete = True
+    finally:
+        if not setup_complete:
+            sock.close()
+
+    return sock
+
+def _configure_multicast_listener_socket_for_iface(sock: socket.socket, ifname: str, multicast_addr: str, *,
+    bind_addr: Optional[str], family: socket.AddressFamily, ttl: Optional[int], loop: Optional[int],
+    timeout: Optional[float], apple_p2p: bool):
+    """
+        Applies the socket options and group membership of :func:`create_multicast_listener_socket_for_iface`.
+
+        :param sock: The socket to configure.
+        :param ifname: The name of the interface the socket is for.
+        :param multicast_addr: The multicast group address to join.
+        :param bind_addr: The IPv4 address of the interface (used for IPv4 sockets only).
+        :param family: The internet address family of the socket.
+        :param ttl: The multicast time to live, or None to leave the system default.
+        :param loop: The multicast loopback setting, or None to leave the system default.
+        :param timeout: The socket timeout, or None to leave the socket blocking.
+        :param apple_p2p: Indicates if the socket option for Apple Peer-2-Peer should be set.
+    """
+
     # We need to set SO_REUSEADDR to allow the re-use of addresses by multiple processes.  This allows
     # more than one application to listen on multi-cast port addresses that are designated for specific
     # protocols.
@@ -161,8 +234,13 @@ def create_multicast_listener_socket_for_iface(ifname: str, multicast_addr: str,
                 raise RuntimeError(err_msg) from os_err
 
     # Set the IP protocol level socket opition IP_MULTICAST_IF which is used to bind
-    # the socket to the address of a specific interface for OUTBOUND multi-cast traffic
-    sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(bind_addr))
+    # the socket to the address of a specific interface for OUTBOUND multi-cast traffic.
+    # IPv4 names the interface by its address, IPv6 names it by its interface index.
+    if family == socket.AF_INET:
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(bind_addr))
+    else:
+        iface_index = socket.if_nametoindex(ifname)
+        sock.setsockopt(IPPROTO_IPV6, socket.IPV6_MULTICAST_IF, struct.pack('@I', iface_index))
 
     if ttl is not None:
         if family == socket.AF_INET:
@@ -196,4 +274,4 @@ def create_multicast_listener_socket_for_iface(ifname: str, multicast_addr: str,
         mreq = socket.inet_pton(socket.AF_INET6, multicast_addr) + struct.pack('@I', iface_index)
         sock.setsockopt(IPPROTO_IPV6, socket.IPV6_JOIN_GROUP, mreq)
 
-    return sock
+    return

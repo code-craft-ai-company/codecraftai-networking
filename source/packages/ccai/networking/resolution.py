@@ -12,6 +12,8 @@ __credits__ = []
 
 from typing import Any, List, Optional
 
+import concurrent.futures
+import ipaddress
 import socket as _socket
 import os
 import subprocess
@@ -69,33 +71,51 @@ def get_overlay_dns_resolver() -> Optional[Any]:
     return rtnval
 
 
-def _resolve_public(*, name: str, aspects: Aspects) -> Optional[str]:
+def _gethostbyname_or_none(name: str) -> Optional[str]:
     """
-        Resolve ``name`` on the public plane via the OS public DNS
-        resolver. Wraps :func:`socket.gethostbyname` and honours
-        ``aspects.connection_timeout`` via :func:`socket.setdefaulttimeout`
-        for the duration of the call.
+        Resolve ``name`` with :func:`socket.gethostbyname`, returning ``None``
+        when the OS resolver reports a failure.
 
         :param name: Host name to resolve.
-        :param aspects: Behaviour controls.
 
         :returns: Address string, or ``None`` when resolution fails.
     """
     rtnval: Optional[str] = None
-    prev_timeout = _socket.getdefaulttimeout()
     try:
-        _socket.setdefaulttimeout(aspects.connection_timeout)
+        rtnval = _socket.gethostbyname(name)
+    except OSError:
+        # socket.gaierror and socket.timeout are OSError subclasses.
+        rtnval = None
+    return rtnval
+
+
+def _resolve_public(*, name: str, aspects: Aspects) -> Optional[str]:
+    """
+        Resolve ``name`` on the public plane via the OS public DNS
+        resolver. Runs :func:`socket.gethostbyname` in a worker thread and
+        waits at most ``aspects.connection_timeout`` seconds for it; the
+        process-wide default socket timeout is never changed.  A lookup that
+        outlives the timeout is abandoned (it ends when the OS resolver gives up)
+        and ``None`` is returned.
+
+        :param name: Host name to resolve.
+        :param aspects: Behaviour controls.
+
+        :returns: Address string, or ``None`` when resolution fails or times out.
+    """
+    rtnval: Optional[str] = None
+
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="resolve-public")
+    try:
+        lookup = executor.submit(_gethostbyname_or_none, name)
         try:
-            candidate = _socket.gethostbyname(name)
-            rtnval = candidate
-        except _socket.gaierror:
-            rtnval = None
-        except _socket.timeout:
-            rtnval = None
-        except OSError:
+            rtnval = lookup.result(timeout=aspects.connection_timeout)
+        except concurrent.futures.TimeoutError:
+            # The caller's aspects.connection_timeout bounds the wait.
             rtnval = None
     finally:
-        _socket.setdefaulttimeout(prev_timeout)
+        executor.shutdown(wait=False)
+
     return rtnval
 
 
@@ -223,7 +243,11 @@ def expand_ipv6_addr(addr: str) -> str:
     elif double_colon_count == 1:
         before_colons, after_colons = addr.split("::")
 
-        if before_colons == "":
+        if before_colons == "" and after_colons == "":
+            # The unspecified address '::' is all zeros.
+            expanded = ":".join([ "0" ] * 8)
+
+        elif before_colons == "":
             after_parts = after_colons.split(":")
             after_parts_len = len(after_parts)
             fill_part_count = 8 - after_parts_len
@@ -289,7 +313,9 @@ def get_arp_table(normalize_hwaddr: bool=False):
 
 def is_ipv4_address(candidate: str) -> bool:
     """
-        Checks to see if ``candidate`` is an IPv4 address.
+        Checks to see if ``candidate`` is an IPv4 address in dotted-decimal form.  The
+        text must be exactly an address: surrounding whitespace and components with
+        leading zeros are rejected, as :class:`ipaddress.IPv4Address` rejects them.
 
         :param candidate: A string that is to be checked to see if it is a valid IPv4 address.
 
@@ -297,46 +323,42 @@ def is_ipv4_address(candidate: str) -> bool:
     """
     is_ipv4 = False
 
-    # The regex will ensure that all the component characters are integer characters
-    # and that we have the correct number of components.
-    mobj = REGEX_IPV4_COMPONENTS.match(candidate)
-    if mobj is not None:
-        addr_components = [ v for v in mobj.groups() ]
-        if len(addr_components) == 4:
+    if isinstance(candidate, str):
+        try:
+            ipaddress.IPv4Address(candidate)
             is_ipv4 = True
-            for nc in addr_components:
-                cval = int(nc)
-                if cval < 0 or cval > 255:
-                    is_ipv4 = False
-                    break
+        except ValueError:
+            is_ipv4 = False
 
     return is_ipv4
 
 
 def is_ipv6_address(candidate: str) -> bool:
     """
-        Checks to see if ``candidate`` is an IPv6 address.
+        Checks to see if ``candidate`` is an IPv6 address.  The unspecified address
+        ``::``, IPv4-mapped addresses (``::ffff:1.2.3.4``) and scoped addresses
+        (``fe80::1%eth0``) are IPv6 addresses.
 
         :param candidate: A string that is to be checked to see if it is a valid IPv6 address.
 
         :returns: A boolean indicating if an IP address is an IPv6 address
+
+        :raises ValueError: If ``candidate`` contains more than one ``::`` wildcard (raised
+                            by :func:`expand_ipv6_addr`).
     """
     is_ipv6 = False
 
-    candidate = expand_ipv6_addr(candidate)
-    
-    # The regex will ensure that all the component characters are integer characters
-    # and that we have the correct number of components.
-    mobj = REGEX_IPV6_COMPONENTS.match(candidate)
-    if mobj is not None:
-        addr_components = [ v for v in mobj.groups() ]
-        if len(addr_components) == 8:
-            is_ipv6 = True
-            for nc in addr_components:
-                cval = int(nc, base=16)
-                if cval < 0 or cval > 65535:
-                    is_ipv6 = False
-                    break
+    # Strip an optional '%zone' scope suffix before parsing.
+    address_text = candidate.split("%", 1)[0]
+
+    # Kept for its documented ValueError on more than one '::' wildcard.
+    expand_ipv6_addr(address_text)
+
+    try:
+        ipaddress.IPv6Address(address_text)
+        is_ipv6 = True
+    except ValueError:
+        is_ipv6 = False
 
     return is_ipv6
 

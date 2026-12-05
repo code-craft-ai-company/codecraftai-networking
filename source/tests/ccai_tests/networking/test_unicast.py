@@ -183,6 +183,45 @@ class CreateUnicastSocketIpv6Tests(unittest.TestCase):
         return
 
 
+class CreateUnicastSocketBindTests(unittest.TestCase):
+    """
+        MYT-760 (D2): the bind address follows the family; IPv6 defaults to loopback and
+        another address needs an explicit ``bind_addr``.
+    """
+
+    def setUp(self) -> None:
+        self.fake_sock = FakeSocket()
+        self.patcher = unittest.mock.patch("socket.socket", return_value=self.fake_sock)
+        self.mock_socket_factory = self.patcher.start()
+        return
+
+    def tearDown(self) -> None:
+        self.patcher.stop()
+        return
+
+    def test_ipv6_socket_binds_loopback_by_default(self) -> None:
+        unicast.create_unicast_socket("::1", 5000, family=socket.AF_INET6)
+        self.assertEqual(self.fake_sock.bound, ("::1", 5000))
+        return
+
+    def test_ipv6_socket_binds_the_requested_address(self) -> None:
+        unicast.create_unicast_socket("fd00::1", 5000, family=socket.AF_INET6, bind_addr="::")
+        self.assertEqual(self.fake_sock.bound, ("::", 5000))
+        return
+
+    def test_ipv4_socket_default_bind_is_unchanged(self) -> None:
+        unicast.create_unicast_socket("192.168.1.1", 5000)
+        self.assertEqual(self.fake_sock.bound, ("0.0.0.0", 5000))
+        return
+
+    def test_socket_is_closed_when_setup_fails(self) -> None:
+        with unittest.mock.patch.object(self.fake_sock, "bind", side_effect=OSError("bind failed")):
+            with self.assertRaises(OSError):
+                unicast.create_unicast_socket("::1", 5000, family=socket.AF_INET6)
+        self.assertTrue(self.fake_sock.closed)
+        return
+
+
 class CreateUnicastSocketErrorTests(unittest.TestCase):
     """
         Tests for failure modes of :func:`unicast.create_unicast_socket`.

@@ -61,6 +61,14 @@ class ExpandIpv6AddrTests(unittest.TestCase):
             resolution.expand_ipv6_addr("fe80::1::2")
         return
 
+    def test_expand_unspecified_address(self) -> None:
+        """
+            MYT-759: ``::`` expands to eight zero components.
+        """
+        rtnval = resolution.expand_ipv6_addr("::")
+        self.assertEqual(rtnval, "0:0:0:0:0:0:0:0")
+        return
+
 
 class IsIpv4AddressTests(unittest.TestCase):
     """
@@ -98,6 +106,20 @@ class IsIpv4AddressTests(unittest.TestCase):
         self.assertFalse(resolution.is_ipv4_address("1.2.3.4.5"))
         return
 
+    def test_trailing_newline_returns_false(self) -> None:
+        """
+            MYT-759: text with a trailing newline is not an address.
+        """
+        self.assertFalse(resolution.is_ipv4_address("1.2.3.4\n"))
+        return
+
+    def test_leading_zero_component_returns_false(self) -> None:
+        """
+            MYT-759: components with leading zeros are rejected.
+        """
+        self.assertFalse(resolution.is_ipv4_address("01.2.3.4"))
+        return
+
 
 class IsIpv6AddressTests(unittest.TestCase):
     """
@@ -127,6 +149,27 @@ class IsIpv6AddressTests(unittest.TestCase):
         """
         with self.assertRaises(ValueError):
             resolution.is_ipv6_address("fe80::1::2")
+        return
+
+    def test_unspecified_address_returns_true(self) -> None:
+        """
+            MYT-759: ``::`` is an IPv6 address.
+        """
+        self.assertTrue(resolution.is_ipv6_address("::"))
+        return
+
+    def test_ipv4_mapped_address_returns_true(self) -> None:
+        """
+            MYT-759: an IPv4-mapped address is an IPv6 address.
+        """
+        self.assertTrue(resolution.is_ipv6_address("::ffff:1.2.3.4"))
+        return
+
+    def test_scoped_address_returns_true(self) -> None:
+        """
+            MYT-759: a scoped link-local address is an IPv6 address.
+        """
+        self.assertTrue(resolution.is_ipv6_address("fe80::1%eth0"))
         return
 
 

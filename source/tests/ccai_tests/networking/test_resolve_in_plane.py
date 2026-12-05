@@ -8,6 +8,9 @@
 """
 
 import inspect
+import socket
+import threading
+import time
 import unittest
 from typing import Dict, Optional
 import unittest.mock
@@ -390,6 +393,83 @@ class CanonicalTypeIdentityTests(unittest.TestCase):
         from ccai.interfaces.addressplane import AddressPlane as CanonicalAddressPlane
 
         self.assertIs(resolution.AddressPlane, CanonicalAddressPlane)
+        return
+
+
+
+class ResolvePublicTimeoutTests(unittest.TestCase):
+    """
+        MYT-867: the public-plane lookup honours ``connection_timeout`` without changing the
+        process-wide default socket timeout.
+    """
+
+    def setUp(self) -> None:
+        self.previous_default_timeout = socket.getdefaulttimeout()
+        socket.setdefaulttimeout(None)
+        return
+
+    def tearDown(self) -> None:
+        socket.setdefaulttimeout(self.previous_default_timeout)
+        return
+
+    def test_default_timeout_is_not_changed_during_or_after_concurrent_lookups(self) -> None:
+        seen_during = []
+        barrier = threading.Barrier(2, timeout=5)
+        release_first = threading.Event()
+
+        def fake_gethostbyname(name):
+            # Both lookups are in progress here; record what a socket another thread
+            # created now would inherit.
+            barrier.wait()
+            seen_during.append(socket.getdefaulttimeout())
+            if name == "first.example":
+                release_first.set()
+            else:
+                release_first.wait(5)
+            return "192.0.2.1"
+
+        def lookup(name, timeout):
+            aspects = Aspects(connection_timeout=timeout)
+            resolve_in_plane(name=name, plane=AddressPlane.PUBLIC, aspects=aspects)
+
+        with unittest.mock.patch.object(resolution._socket, "gethostbyname", fake_gethostbyname):
+            first = threading.Thread(target=lookup, args=("first.example", 5))
+            second = threading.Thread(target=lookup, args=("second.example", 10))
+            first.start()
+            second.start()
+            first.join(10)
+            second.join(10)
+
+        self.assertEqual(seen_during, [None, None])
+        self.assertIsNone(socket.getdefaulttimeout())
+        return
+
+    def test_lookup_returns_none_when_connection_timeout_expires(self) -> None:
+        release_lookup = threading.Event()
+
+        def slow_gethostbyname(name):
+            release_lookup.wait(5)
+            return "192.0.2.1"
+
+        try:
+            with unittest.mock.patch.object(resolution._socket, "gethostbyname", slow_gethostbyname):
+                started = time.monotonic()
+                rtnval = resolve_in_plane(name="slow.example", plane=AddressPlane.PUBLIC,
+                                          aspects=Aspects(connection_timeout=0.2))
+                elapsed = time.monotonic() - started
+        finally:
+            release_lookup.set()
+
+        self.assertIsNone(rtnval)
+        self.assertLess(elapsed, 3)
+        return
+
+    def test_lookup_failure_returns_none(self) -> None:
+        with unittest.mock.patch.object(resolution._socket, "gethostbyname",
+                                        side_effect=socket.gaierror("name not known")):
+            rtnval = resolve_in_plane(name="missing.example", plane=AddressPlane.PUBLIC,
+                                      aspects=Aspects(connection_timeout=5))
+        self.assertIsNone(rtnval)
         return
 
 

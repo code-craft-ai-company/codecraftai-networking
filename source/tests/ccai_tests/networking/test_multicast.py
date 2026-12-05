@@ -193,6 +193,45 @@ class MulticastListenerSocketIpv6Tests(unittest.TestCase):
         return
 
 
+class MulticastListenerSocketBindDefaultTests(unittest.TestCase):
+    """
+        MYT-380 (D2): the default bind address follows the family; IPv6 defaults to loopback
+        and a wildcard IPv6 bind needs an explicit ``bind_addr``.
+    """
+
+    def setUp(self) -> None:
+        self.fake_sock = FakeSocket()
+        self.socket_patcher = unittest.mock.patch("socket.socket", return_value=self.fake_sock)
+        self.mock_socket = self.socket_patcher.start()
+        return
+
+    def tearDown(self) -> None:
+        self.socket_patcher.stop()
+        return
+
+    def test_ipv6_listener_binds_loopback_by_default(self) -> None:
+        multicast.create_multicast_listener_socket("ff02::fb", 5353, family=socket.AF_INET6)
+        self.assertEqual(self.fake_sock.bound, ("::1", 5353))
+        return
+
+    def test_ipv6_listener_binds_wildcard_only_when_asked(self) -> None:
+        multicast.create_multicast_listener_socket("ff02::fb", 5353, bind_addr="::", family=socket.AF_INET6)
+        self.assertEqual(self.fake_sock.bound, ("::", 5353))
+        return
+
+    def test_ipv4_listener_default_bind_is_unchanged(self) -> None:
+        multicast.create_multicast_listener_socket("224.0.0.251", 5353, family=socket.AF_INET)
+        self.assertEqual(self.fake_sock.bound, ("0.0.0.0", 5353))
+        return
+
+    def test_socket_is_closed_when_setup_fails(self) -> None:
+        with unittest.mock.patch.object(self.fake_sock, "bind", side_effect=OSError("bind failed")):
+            with self.assertRaises(OSError):
+                multicast.create_multicast_listener_socket("ff02::fb", 5353, family=socket.AF_INET6)
+        self.assertTrue(self.fake_sock.closed)
+        return
+
+
 class MulticastListenerSocketErrorTests(unittest.TestCase):
     """
         Tests for failure modes of :func:`multicast.create_multicast_listener_socket`.
@@ -292,6 +331,44 @@ class MulticastListenerSocketForIfaceTests(unittest.TestCase):
             multicast.create_multicast_listener_socket_for_iface(
                 "eth0", "224.0.0.1", 1900, family=99
             )
+        return
+
+    def test_ipv6_iface_socket_sets_ipv6_multicast_if_by_index(self) -> None:
+        """
+            MYT-380: the IPv6 outbound interface is named by index with ``IPV6_MULTICAST_IF``;
+            the IPv4-only ``inet_aton`` is never applied to the IPv6 address.
+        """
+        with unittest.mock.patch(
+            "ccai.networking.multicast.get_ipv6_address",
+            return_value="fe80::1%eth0",
+        ):
+            multicast.create_multicast_listener_socket_for_iface(
+                "eth0", "ff02::fb", 5353, family=socket.AF_INET6
+            )
+
+        self.assertIn(
+            (IPPROTO_IPV6, socket.IPV6_MULTICAST_IF, struct.pack("@I", 2)),
+            self.fake_sock.options,
+        )
+        for level, _, _ in self.fake_sock.options:
+            self.assertNotEqual(level, socket.IPPROTO_IP)
+        return
+
+    def test_iface_socket_is_closed_when_setup_fails(self) -> None:
+        """
+            MYT-380: a failure while configuring the socket closes it instead of leaking it.
+        """
+        with unittest.mock.patch(
+            "ccai.networking.multicast.get_ipv4_address",
+            return_value="192.168.0.10",
+        ), unittest.mock.patch.object(
+            self.fake_sock, "setsockopt", side_effect=OSError("setsockopt failed")
+        ):
+            with self.assertRaises(OSError):
+                multicast.create_multicast_listener_socket_for_iface(
+                    "eth0", "224.0.0.1", 1900, family=socket.AF_INET
+                )
+        self.assertTrue(self.fake_sock.closed)
         return
 
 

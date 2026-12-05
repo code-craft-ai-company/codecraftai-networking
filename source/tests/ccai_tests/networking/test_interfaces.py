@@ -246,6 +246,19 @@ class GetCorrespondanceIpAddressTests(unittest.TestCase):
         mock_sock.close.assert_called_once()
         return
 
+    def test_returns_local_address_for_ipv6_socket_name(self) -> None:
+        """
+            MYT-379: an IPv6 socket name is a 4-tuple; the address is its first item.
+        """
+        mock_sock = unittest.mock.MagicMock()
+        mock_sock.getsockname.return_value = ("fd00::5", 12345, 0, 0)
+
+        with unittest.mock.patch("socket.socket", return_value=mock_sock):
+            rtnval = interfaces.get_correspondance_ip_address("fd00::1", ref_port=53, addr_family=socket.AF_INET6)
+
+        self.assertEqual(rtnval, "fd00::5")
+        return
+
 
 class GetCorrespondanceInterfaceTests(unittest.TestCase):
     """
@@ -392,9 +405,9 @@ class GetInterfaceClassTests(unittest.TestCase):
 
     def test_returns_tunnel_when_flags_indicate_p2p(self) -> None:
         """
-            Verify ifconfig flags containing 'POINTTOPOINT' yield TUNNEL.
+            Verify ifconfig flags containing 'POINTOPOINT' yield TUNNEL.
         """
-        ifconfig_output = "tun0: flags=8051<UP,POINTTOPOINT,RUNNING>\n"
+        ifconfig_output = "tun0: flags=8051<UP,POINTOPOINT,RUNNING>\n"
         with unittest.mock.patch("os.path.exists", return_value=True), unittest.mock.patch(
             "os.listdir", return_value=["address"]
         ), unittest.mock.patch(
@@ -416,6 +429,40 @@ class GetInterfaceClassTests(unittest.TestCase):
         ):
             rtnval = interfaces.get_interface_class("eth0")
         self.assertEqual(rtnval, InterfaceClass.WIRED)
+        return
+
+
+class GetInterfaceClassFromSysfsFlagsTests(unittest.TestCase):
+    """
+        MYT-866: when ``/sys/class/net/<ifname>/flags`` exists, the interface class is read
+        from the kernel flags and ``ifconfig`` is not run.
+    """
+
+    def _classify(self, ifname: str, flags_text: str) -> InterfaceClass:
+        """
+            Classify ``ifname`` with a sysfs listing that has a ``flags`` file holding ``flags_text``,
+            failing the test if ``ifconfig`` is run.
+        """
+        with unittest.mock.patch("os.path.exists", return_value=True), unittest.mock.patch(
+            "os.listdir", return_value=["address", "flags"]
+        ), unittest.mock.patch(
+            "builtins.open", unittest.mock.mock_open(read_data=flags_text)
+        ), unittest.mock.patch(
+            "subprocess.check_output", side_effect=AssertionError("ifconfig must not be run")
+        ):
+            rtnval = interfaces.get_interface_class(ifname)
+        return rtnval
+
+    def test_loopback_flag_yields_loopback(self) -> None:
+        self.assertEqual(self._classify("lo", "0x9\n"), InterfaceClass.LOOPBACK)
+        return
+
+    def test_point_to_point_flag_yields_tunnel(self) -> None:
+        self.assertEqual(self._classify("tailscale0", "0x1091\n"), InterfaceClass.TUNNEL)
+        return
+
+    def test_broadcast_interface_yields_wired(self) -> None:
+        self.assertEqual(self._classify("eno1", "0x1003\n"), InterfaceClass.WIRED)
         return
 
 

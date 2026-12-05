@@ -25,6 +25,13 @@ from ccai.networking import nativeinterfaces
 from ccai.errors.exceptions import ConfigurationError
 from ccai.interfaces.vpnoverlayprofile import SUPPORTED_VPN_PROVIDERS
 
+
+#: The ``IFF_LOOPBACK`` bit of the Linux ``/sys/class/net/<ifname>/flags`` value.
+SYSFS_IFF_LOOPBACK = 0x8
+
+#: The ``IFF_POINTOPOINT`` bit of the Linux ``/sys/class/net/<ifname>/flags`` value.
+SYSFS_IFF_POINTOPOINT = 0x10
+
 class InterfaceClass(IntEnum):
     """
         Enumeration that defines types of network interfaces.
@@ -280,7 +287,8 @@ def get_correspondance_ip_address(ref_ip: str, ref_port: int=1, addr_family=sock
     sock = socket.socket(addr_family, socket.SOCK_DGRAM)
     try:
         sock.connect((ref_ip, ref_port))
-        corr_ip, _ = sock.getsockname()
+        # An IPv4 socket name is (host, port); an IPv6 one is (host, port, flowinfo, scope_id).
+        corr_ip = sock.getsockname()[0]
     except OSError:
         # The socket connect/getsockname failed (no route, bad address family);
         # there is no correspondence address, so return None. Narrowed from a
@@ -357,6 +365,18 @@ def get_interface_class(ifname: str) -> InterfaceClass:
         if_class = InterfaceClass.WIRELESS
     elif "bridge" in if_files_list:
         if_class = InterfaceClass.BRIDGE
+    elif "flags" in if_files_list:
+        # Read the kernel's interface flags directly, so classifying an interface does
+        # not depend on the net-tools 'ifconfig' command being installed or on the PATH.
+        if_flags_path = os.path.join(if_syscls_path, "flags")
+        with open(if_flags_path, "r") as flags_file:
+            ifflags_value = int(flags_file.read().strip(), 16)
+        if ifflags_value & SYSFS_IFF_LOOPBACK:
+            if_class = InterfaceClass.LOOPBACK
+        elif ifflags_value & SYSFS_IFF_POINTOPOINT:
+            if_class = InterfaceClass.TUNNEL
+        else:
+            if_class = InterfaceClass.WIRED
     else:
         # Run ifconfig with the interface as a separate argv element (no shell),
         # then select the 'flags' line in Python — avoids a shell=True string
@@ -372,7 +392,7 @@ def get_interface_class(ifname: str) -> InterfaceClass:
             ifflags = mobj.groups()[0].strip().split(",")
             if "LOOPBACK" in ifflags:
                 if_class = InterfaceClass.LOOPBACK
-            elif "POINTTOPOINT" in ifflags:
+            elif "POINTOPOINT" in ifflags:
                 if_class = InterfaceClass.TUNNEL
             else:
                 if_class = InterfaceClass.WIRED
