@@ -395,9 +395,9 @@ def test_returns_loopback_when_flags_indicate() -> None:
 
 def test_returns_tunnel_when_flags_indicate_p2p() -> None:
     """
-        Verify ifconfig flags containing 'POINTTOPOINT' yield TUNNEL.
+        Verify ifconfig flags containing 'POINTOPOINT' yield TUNNEL.
     """
-    ifconfig_output = "tun0: flags=8051<UP,POINTTOPOINT,RUNNING>\n"
+    ifconfig_output = "tun0: flags=8051<UP,POINTOPOINT,RUNNING>\n"
     with mock.patch("os.path.exists", return_value=True), mock.patch(
         "os.listdir", return_value=["address"]
     ), mock.patch(
